@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { authService, LoginCredentials, AuthResponse, AuthError } from '../services/auth-service';
+import { supabase } from '../services/supabase';
 
 export interface UseAuthReturn {
   isAuthenticated: boolean;
@@ -17,26 +18,44 @@ export function useAuth(): UseAuthReturn {
   const [error, setError] = useState<AuthError | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
 
-  // Initialize auth state on mount
+  // Initialize auth state on mount, then keep it in sync with Supabase's
+  // own session changes going forward (background token refresh, or a
+  // sign-out triggered from anywhere) - not just the explicit
+  // login()/logout() calls below, which only cover changes made through
+  // THIS hook instance.
   useEffect(() => {
+    let cancelled = false;
+
     const initAuth = async () => {
       try {
         await authService.initialize();
+        if (cancelled) return;
         setIsAuthenticated(authService.isAuthenticated());
-        
+
         if (authService.isAuthenticated()) {
           const email = await authService.getUserEmail();
-          setUserEmail(email);
+          if (!cancelled) setUserEmail(email);
         }
       } catch (err) {
         console.error('Failed to initialize auth:', err);
-        setIsAuthenticated(false);
+        if (!cancelled) setIsAuthenticated(false);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     initAuth();
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (cancelled) return;
+      setIsAuthenticated(!!session);
+      setUserEmail(session?.user?.email ?? null);
+    });
+
+    return () => {
+      cancelled = true;
+      listener?.subscription?.unsubscribe();
+    };
   }, []);
 
   const login = useCallback(async (credentials: LoginCredentials) => {

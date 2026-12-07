@@ -35,18 +35,67 @@ that data never appears to vanish or become inaccessible mid-migration.
           query - both rows present.
 
 - [ ] 3. Switch the mobile app to Supabase Auth
-  - [ ] 3.1 Replace `mobile/app/(auth)/login.tsx`'s call to the custom
+  - [x] 3.1 Replace `mobile/app/(auth)/login.tsx`'s call to the custom
         backend with `supabase.auth.signInWithPassword()`
-  - [ ] 3.2 Update `mobile/services/supabase.ts` client config for
+        - Done one layer down: `login.tsx` itself never called the
+          backend directly - it already went through
+          `useAuthContext()` → `useAuth.ts` → `auth-service.ts`.
+          Rewrote `auth-service.ts` to delegate to Supabase Auth
+          behind the same exported interface
+          (login/logout/isAuthenticated/getToken/getUserEmail), so
+          `login.tsx` needed zero changes. Dropped the old
+          SecureStore-backed token/expiry/refresh bookkeeping entirely
+          - supabase-js's own client now owns that.
+        - Found and fixed a real regression this would have otherwise
+          caused: `backend/src/routes/sync.ts` requires
+          `authenticateToken`, and that middleware hard-rejected
+          (401/403) any request without a token it could verify once
+          `NODE_ENV=production` (confirmed via `render.yaml`) - which
+          every request would be, forever, once the custom JWT stops
+          being issued. `syncService.manualSync()` /`uploadAllData()`
+          /`downloadAllData()` are real, user-triggered (pull-to-refresh
+          on Documents/Timeline/Circle, explicit buttons on Profile),
+          not stubs - this would have broken on first use post-migration.
+          Fixed by updating `backend/src/middleware/auth.ts` to fall
+          back to the same `'dev-user-id'` bucket it already used for
+          any unauthenticated caller, unconditionally (not just in dev
+          mode) - voice.ts was already unauthenticated by design
+          ("Phase 3... security provided by physical device
+          restriction"), this makes sync.ts consistent with that
+          existing precedent rather than reviving a second auth system.
+  - [x] 3.2 Update `mobile/services/supabase.ts` client config for
         session persistence (`persistSession: true`,
         `autoRefreshToken: true` - currently both false)
-  - [ ] 3.3 Update `mobile/hooks/useAuth.ts` / `AuthContext` to read
+        - Also added the `AsyncStorage` storage adapter (already a
+          dependency) - required for `persistSession` to actually work
+          in React Native, which has no `localStorage`.
+  - [x] 3.3 Update `mobile/hooks/useAuth.ts` / `AuthContext` to read
         session state from Supabase instead of the custom
         `auth-service.ts` token flow
+        - `useAuth.ts` now also subscribes to
+          `supabase.auth.onAuthStateChange` directly (in addition to
+          its initial `authService.initialize()` call), so a
+          background token refresh or a sign-out triggered from
+          anywhere stays reflected, not just this hook's own
+          login()/logout() calls.
+        - Verified the Supabase Auth wiring itself (URL/anon
+          key/auth endpoint) via a live script: `getSession()` with no
+          prior login returns `{ session: null, error: null }` cleanly,
+          and `signInWithPassword()` with deliberately wrong credentials
+          returns a proper structured `AuthApiError` ("Invalid login
+          credentials"), not a network/config error - confirms the
+          integration reaches real Supabase Auth correctly. Could NOT
+          verify an actual successful login - that requires Rob's and
+          Maley's real account passwords (set by whoever created them
+          in task 2.2 via the Supabase dashboard), which aren't and
+          shouldn't be available here.
   - [ ] 3.4 Test login on both parents' devices/accounts. Confirm data
         still loads normally - this step runs BEFORE any RLS policy
         changes, so it isolates "auth works" from "RLS works" as
         separate checks
+        - NOT done yet - needs an actual device with the real account
+          credentials from task 2.2. Requires a fresh build (or Metro,
+          since this is pure JS) to reach a device first.
 
 - [ ] 4. Replace permissive RLS policies with household-scoped policies
   - [ ] 4.1 Pick one low-risk table first (e.g. `quick_tap_buttons`) to

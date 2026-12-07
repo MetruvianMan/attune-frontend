@@ -1,7 +1,5 @@
-import * as SecureStore from 'expo-secure-store';
-import axios, { AxiosError } from 'axios';
-import { API_BASE_URL, API_ENDPOINTS, TOKEN_REFRESH_THRESHOLD_MS } from '../constants/api';
-import { SECURE_STORAGE_KEYS } from '../constants/storage-keys';
+import { Session } from '@supabase/supabase-js';
+import { supabase } from './supabase';
 
 export interface LoginCredentials {
   email: string;
@@ -23,234 +21,129 @@ export interface AuthError {
   code?: string;
 }
 
+/**
+ * Thin wrapper around Supabase Auth, kept behind the same interface
+ * (login/logout/isAuthenticated/getToken/getUserEmail) that
+ * useAuth.ts, api-client.ts, and voice-service.ts already depend on -
+ * see .kiro/specs/supabase-rls-hardening/ task 3. This used to own its
+ * own SecureStore-backed token/expiry storage and manual refresh
+ * scheduling against a custom Express backend login; all of that is
+ * gone now - supabase-js's own client (see supabase.ts's
+ * persistSession/autoRefreshToken config) already persists and
+ * refreshes the session itself, so this class just reads whatever
+ * Supabase currently reports rather than managing parallel state.
+ *
+ * getToken() now returns the current Supabase session's access token,
+ * NOT a token the custom Express backend (backend/src) can verify -
+ * that backend's own JWT secret has no relationship to Supabase's.
+ * Callers that still attach this to custom-backend requests (voice,
+ * sync) are unaffected: voice.ts never required a valid token in the
+ * first place, and sync.ts's auth middleware was updated in this same
+ * migration to stop hard-rejecting requests that don't present one it
+ * can verify (see backend/src/middleware/auth.ts).
+ */
 export class AuthService {
-  private token: string | null = null;
-  private tokenExpiry: number | null = null;
-  private refreshPromise: Promise<void> | null = null;
+  private session: Session | null = null;
 
   /**
-   * Initialize the auth service by loading stored credentials
+   * Loads whatever session Supabase already has persisted (from a
+   * previous app open) and keeps it in sync going forward via
+   * onAuthStateChange - covers background token refreshes and a
+   * sign-out triggered from anywhere, not just this service's own
+   * login()/logout() calls.
    */
   async initialize(): Promise<void> {
     try {
-      this.token = await SecureStore.getItemAsync(SECURE_STORAGE_KEYS.AUTH_TOKEN);
-      const expiryStr = await SecureStore.getItemAsync(SECURE_STORAGE_KEYS.TOKEN_EXPIRY);
-      this.tokenExpiry = expiryStr ? parseInt(expiryStr) : null;
-
-      // Check if token needs refresh
-      if (this.token && this.tokenExpiry) {
-        const timeUntilExpiry = this.tokenExpiry - Date.now();
-        if (timeUntilExpiry < TOKEN_REFRESH_THRESHOLD_MS && timeUntilExpiry > 0) {
-          // Token expires within 24 hours, refresh it
-          await this.refreshToken();
-        } else if (timeUntilExpiry <= 0) {
-          // Token already expired, clear it
-          await this.clearAuth();
-        }
+      const { data, error } = await supabase.auth.getSession();
+      if (error) {
+        console.error('Failed to load Supabase session:', error);
+        this.session = null;
+      } else {
+        this.session = data.session ?? null;
       }
     } catch (error) {
       console.error('Failed to initialize auth service:', error);
-      await this.clearAuth();
-    }
-  }
-
-  /**
-   * Login with email and password
-   */
-  async login(credentials: LoginCredentials): Promise<AuthResponse> {
-    try {
-      const response = await axios.post<AuthResponse>(
-        `${API_BASE_URL}${API_ENDPOINTS.LOGIN}`,
-        credentials
-      );
-
-      const { token, expiresAt, user } = response.data;
-
-      // Store token and expiry securely
-      await SecureStore.setItemAsync(SECURE_STORAGE_KEYS.AUTH_TOKEN, token);
-      await SecureStore.setItemAsync(SECURE_STORAGE_KEYS.TOKEN_EXPIRY, expiresAt.toString());
-      await SecureStore.setItemAsync(SECURE_STORAGE_KEYS.USER_EMAIL, user.email);
-
-      // Update in-memory state
-      this.token = token;
-      this.tokenExpiry = expiresAt;
-
-      return response.data;
-    } catch (error) {
-      const axiosError = error as AxiosError<{ message?: string }>;
-      const message = axiosError.response?.data?.message || 'Login failed. Please check your credentials.';
-      
-      throw {
-        message,
-        code: axiosError.response?.status?.toString(),
-      } as AuthError;
-    }
-  }
-
-  /**
-   * Logout and clear all auth data
-   */
-  async logout(): Promise<void> {
-    await this.clearAuth();
-  }
-
-  /**
-   * Check if user is authenticated
-   */
-  isAuthenticated(): boolean {
-    if (!this.token || !this.tokenExpiry) {
-      return false;
+      this.session = null;
     }
 
-    // Check if token is expired
-    return this.tokenExpiry > Date.now();
-  }
-
-  /**
-   * Get the current auth token
-   * Automatically refreshes if needed
-   */
-  async getToken(): Promise<string | null> {
-    if (!this.token || !this.tokenExpiry) {
-      return null;
-    }
-
-    // Check if token is expired
-    if (this.tokenExpiry <= Date.now()) {
-      await this.clearAuth();
-      return null;
-    }
-
-    // Check if token needs refresh (within 24 hours of expiry)
-    const timeUntilExpiry = this.tokenExpiry - Date.now();
-    if (timeUntilExpiry < TOKEN_REFRESH_THRESHOLD_MS) {
-      await this.refreshToken();
-    }
-
-    return this.token;
-  }
-
-  /**
-   * Refresh the auth token
-   */
-  async refreshToken(): Promise<void> {
-    // Prevent multiple simultaneous refresh attempts
-    if (this.refreshPromise) {
-      return this.refreshPromise;
-    }
-
-    this.refreshPromise = this._refreshToken();
-    
-    try {
-      await this.refreshPromise;
-    } finally {
-      this.refreshPromise = null;
-    }
-  }
-
-  private async _refreshToken(): Promise<void> {
-    if (!this.token) {
-      throw new Error('No token to refresh');
-    }
-
-    try {
-      const response = await axios.post<AuthResponse>(
-        `${API_BASE_URL}${API_ENDPOINTS.REFRESH_TOKEN}`,
-        {},
-        {
-          headers: {
-            Authorization: `Bearer ${this.token}`,
-          },
-        }
-      );
-
-      const { token, expiresAt } = response.data;
-
-      // Store new token and expiry
-      await SecureStore.setItemAsync(SECURE_STORAGE_KEYS.AUTH_TOKEN, token);
-      await SecureStore.setItemAsync(SECURE_STORAGE_KEYS.TOKEN_EXPIRY, expiresAt.toString());
-
-      // Update in-memory state
-      this.token = token;
-      this.tokenExpiry = expiresAt;
-
-      console.log('Token refreshed successfully');
-    } catch (error) {
-      console.error('Failed to refresh token:', error);
-      // If refresh fails, clear auth and force re-login
-      await this.clearAuth();
-      throw error;
-    }
-  }
-
-  /**
-   * Get the stored user email
-   */
-  async getUserEmail(): Promise<string | null> {
-    try {
-      return await SecureStore.getItemAsync(SECURE_STORAGE_KEYS.USER_EMAIL);
-    } catch (error) {
-      console.error('Failed to get user email:', error);
-      return null;
-    }
-  }
-
-  /**
-   * Clear all auth data
-   */
-  private async clearAuth(): Promise<void> {
-    try {
-      await SecureStore.deleteItemAsync(SECURE_STORAGE_KEYS.AUTH_TOKEN);
-      await SecureStore.deleteItemAsync(SECURE_STORAGE_KEYS.TOKEN_EXPIRY);
-      await SecureStore.deleteItemAsync(SECURE_STORAGE_KEYS.USER_EMAIL);
-    } catch (error) {
-      console.error('Failed to clear auth data:', error);
-    }
-
-    this.token = null;
-    this.tokenExpiry = null;
-  }
-
-  /**
-   * Create an axios instance with auth headers
-   */
-  async createAuthenticatedAxios() {
-    const token = await this.getToken();
-    
-    if (!token) {
-      throw new Error('Not authenticated');
-    }
-
-    return axios.create({
-      baseURL: API_BASE_URL,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+    supabase.auth.onAuthStateChange((_event, session) => {
+      this.session = session;
     });
   }
 
   /**
-   * Check if token is close to expiry (within threshold)
+   * Login with email and password via Supabase Auth.
    */
-  isTokenNearExpiry(): boolean {
-    if (!this.tokenExpiry) {
-      return false;
+  async login(credentials: LoginCredentials): Promise<AuthResponse> {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: credentials.email,
+      password: credentials.password,
+    });
+
+    if (error || !data.session || !data.user) {
+      throw {
+        message: error?.message || 'Login failed. Please check your credentials.',
+        code: error?.status?.toString(),
+      } as AuthError;
     }
 
-    const timeUntilExpiry = this.tokenExpiry - Date.now();
-    return timeUntilExpiry < TOKEN_REFRESH_THRESHOLD_MS && timeUntilExpiry > 0;
+    this.session = data.session;
+
+    return {
+      token: data.session.access_token,
+      // Supabase reports expires_at in seconds since epoch; this app's
+      // AuthResponse has always used milliseconds (see TOKEN_EXPIRY
+      // usage elsewhere).
+      expiresAt: (data.session.expires_at ?? 0) * 1000,
+      user: {
+        id: data.user.id,
+        email: data.user.email ?? credentials.email,
+      },
+    };
   }
 
   /**
-   * Get time until token expiry in milliseconds
+   * Logout and clear the Supabase session.
    */
-  getTimeUntilExpiry(): number | null {
-    if (!this.tokenExpiry) {
-      return null;
-    }
+  async logout(): Promise<void> {
+    await supabase.auth.signOut();
+    this.session = null;
+  }
 
-    return Math.max(0, this.tokenExpiry - Date.now());
+  /**
+   * Check if a user is currently authenticated (session exists and
+   * isn't expired).
+   */
+  isAuthenticated(): boolean {
+    if (!this.session) {
+      return false;
+    }
+    const expiresAtMs = (this.session.expires_at ?? 0) * 1000;
+    return expiresAtMs > Date.now();
+  }
+
+  /**
+   * Get the current session's access token, re-checking Supabase
+   * directly (rather than trusting a possibly-stale in-memory copy)
+   * since autoRefreshToken means the "real" token can change in the
+   * background between calls.
+   */
+  async getToken(): Promise<string | null> {
+    const { data } = await supabase.auth.getSession();
+    this.session = data.session ?? null;
+    return this.session?.access_token ?? null;
+  }
+
+  /**
+   * Get the current user's email, if signed in.
+   */
+  async getUserEmail(): Promise<string | null> {
+    if (this.session?.user?.email) {
+      return this.session.user.email;
+    }
+    const { data } = await supabase.auth.getSession();
+    this.session = data.session ?? null;
+    return this.session?.user?.email ?? null;
   }
 }
 

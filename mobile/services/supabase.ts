@@ -9,6 +9,7 @@
 import 'react-native-url-polyfill/auto';
 
 import { createClient } from '@supabase/supabase-js';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Hardcoded for development testing
 // TODO: Move to secure environment variables for production
@@ -26,8 +27,14 @@ if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
 console.log('   Creating Supabase client...');
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
-    persistSession: false,
-    autoRefreshToken: false,
+    // Real login (.kiro/specs/supabase-rls-hardening/ task 3) depends on
+    // the session actually surviving app restarts and refreshing itself
+    // in the background - both were explicitly OFF before, which was
+    // fine while Supabase Auth wasn't used for anything, but would have
+    // forced a re-login every single app open once it is.
+    storage: AsyncStorage,
+    persistSession: true,
+    autoRefreshToken: true,
     detectSessionInUrl: false,
   },
   global: {
