@@ -136,22 +136,108 @@ that data never appears to vanish or become inaccessible mid-migration.
           into this security work.
 
 - [ ] 4. Replace permissive RLS policies with household-scoped policies
-  - [ ] 4.1 Pick one low-risk table first (e.g. `quick_tap_buttons`) to
+  - [x] 4.0 MAJOR FINDING, discovered while starting 4.1: `supabase-schema.sql`
+        does NOT reliably reflect the live database's actual state.
+        Confirmed via a full `pg_class`/`pg_policies` audit across all
+        23 tables - three separate kinds of drift:
+        1. **17 of 23 tables had RLS disabled at the table level**
+           (`relrowsecurity = false`), despite the schema file saying
+           `ENABLE ROW LEVEL SECURITY` for every one of them. When RLS
+           is off, Postgres ignores every policy on the table entirely
+           - this is a layer below policy content, and explains why a
+           correctly-written restrictive policy had zero effect the
+           first time (see 4.1-4.4 below).
+        2. **Policy naming has drifted inconsistently**: some tables'
+           permissive policy is literally named "Enable all operations
+           for now" (matching the schema file), others "Enable all for
+           now" (shorter, NOT matching the file) - a `DROP POLICY IF
+           EXISTS` using only one name silently no-ops on the other,
+           leaving the old permissive policy fully active alongside
+           any new one (Postgres OR's all policies on a table together,
+           so one leftover permissive policy defeats any number of
+           correct restrictive ones sitting next to it).
+        3. **`day_moods` does not exist at all** - confirmed via
+           `SELECT to_regclass('public.day_moods')` returning `NULL`.
+           The mood-override migration from earlier this session was
+           never actually applied. Unrelated to RLS, flagged
+           separately, not blocking this task (mood override code
+           already degrades gracefully per that earlier work).
+        - Consequence for process: every remaining table's SQL now
+          drops BOTH known permissive-policy name variants, explicitly
+          runs `ALTER TABLE ... ENABLE ROW LEVEL SECURITY`, and is
+          verified afterward via the real `pg_class`/`pg_policies`
+          state (table_name, rls_enabled, policyname) - NOT just an
+          anon-key zero-rows check alone, which produced a false
+          positive for `quick_tap_buttons` below (a table happened to
+          have 0 real rows, so "0 rows returned" looked like a correct
+          restriction when RLS was actually still fully disabled).
+  - [x] 4.1 Pick one low-risk table first (`quick_tap_buttons`) to
         validate the policy pattern end-to-end before touching
         higher-stakes tables
-  - [ ] 4.2 Replace that table's `USING (true) WITH CHECK (true)` policy
+        - First attempt looked successful (anon key got 0 rows back)
+          but was a FALSE POSITIVE - see 4.0. Table actually had
+          `relrowsecurity = false` the whole time, and still carried
+          its original permissive policy too (dropped under the wrong
+          name). Properly re-fixed: dropped both policy-name variants,
+          ran `ALTER TABLE quick_tap_buttons ENABLE ROW LEVEL
+          SECURITY`, confirmed via live `pg_class`/`pg_policies` query
+          - now genuinely `rls_enabled: true` with exactly one policy
+          (the correct one).
+  - [x] 4.2 Replace that table's `USING (true) WITH CHECK (true)` policy
         with the household-membership policy (see design.md for the
         exact SQL pattern)
-  - [ ] 4.3 Test immediately: both parents' accounts can still read/write
+  - [x] 4.3 Test immediately: both parents' accounts can still read/write
         that table; a request with no session gets zero rows
-  - [ ] 4.4 Repeat 4.2-4.3 for every remaining child-profile-scoped table:
-        `events`, `diary_entries`, `photos`, `documents`,
-        `relationship_persons`, `context_entries`, `insights`,
-        `strategies`, `conversation_sessions`, `voice_log_corrections`,
-        `behaviors`, `rewards`, `point_events`
+        - Both Rob's and Maley's devices confirmed a Quick Log button
+          tap still works. Anon-key access confirmed zero rows AND (per
+          4.0's corrected methodology) confirmed via live SQL audit
+          that this is really enforced, not a coincidentally-empty
+          table.
+  - [x] 4.4a Batch 1 done and verified for real: `events`,
+        `diary_entries`, `photos`, `documents`, `behaviors`. Note on
+        `photos`: its `child_profile_id` column is nullable (unlike
+        the others). Checked real data first - 10 of 11 rows have both
+        `event_id` and `child_profile_id` null, but all 10 also have
+        `remote_url` null and `synced=0` (failed/incomplete upload
+        attempts with no real image content regardless of RLS) - safe
+        to use the same pattern. Verified via live
+        `pg_class`/`pg_policies` audit: all 5 show `rls_enabled: true`
+        with only the correct policy. Anon-key zero-rows cross-checked
+        against this batch's KNOWN pre-existing real row counts (1373
+        events, 199 diary entries, 11 photos, 9 documents, 40
+        behaviors, all seen via anon access before any fix was
+        applied) - a real confirmation, not a quick_tap_buttons-style
+        coincidence.
+  - [x] 4.4b Batch 2 done and verified: `context_entries`,
+        `conversation_sessions`, `insights`, `relationship_persons`,
+        `voice_log_corrections`. Verified via live `pg_class`/
+        `pg_policies` audit: all 5 show `rls_enabled: true` with only
+        the correct policy, no leftover permissive policy under either
+        known name.
+  - [ ] 4.4c Remaining pattern-based tables: `strategies`, `rewards`,
+        `point_events` (same join pattern, still need the drop-both-
+        names + enable-RLS + create-policy treatment and the live
+        audit verification)
+  - [ ] 4.4d Tables added after this task list was originally written
+        (missing from the list above, found via the 4.0 audit -
+        `supabase-schema.sql` already has `child_profile_id` on all of
+        these, same simple pattern applies): `saved_places`,
+        `location_periods`, `household_location_settings`. These 3
+        already show `relrowsecurity: true` (unlike everything else),
+        but still carry a live, ACTIVE policy named exactly "Enable
+        all operations for now" - these are open via a real enforced
+        permissive policy, not a disabled-RLS loophole, but still need
+        the same policy swap.
+  - [ ] 4.4e `day_moods` - table doesn't exist (see 4.0). Skip until/
+        unless that migration is actually run; not part of this task.
   - [ ] 4.5 Replace `child_profiles`' own policy with a direct
         `household_members` check (no join needed, it has
         `household_id` directly)
+  - [ ] 4.5a `households`/`household_members` need their own different
+        shape too (self-referential - "can you see your own
+        household's membership row" - not the child_profiles join
+        pattern). Currently `relrowsecurity: true` but still carrying
+        the live "Enable all operations for now" policy.
   - [ ] 4.6 Decide policy for `glossary_terms` (shared reference data -
         likely fine to leave world-readable) and `sync_metadata`
         (check what actually uses this before deciding)
