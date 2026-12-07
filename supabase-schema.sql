@@ -482,3 +482,17 @@ CREATE POLICY "Enable all operations for now" ON household_location_settings FOR
 CREATE POLICY "Enable all operations for now" ON day_moods FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Enable all operations for now" ON households FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Enable all operations for now" ON household_members FOR ALL USING (true) WITH CHECK (true);
+
+-- Table-level grants for the `authenticated` role (see
+-- .kiro/specs/supabase-rls-hardening/ task 3) - discovered missing only
+-- once a real Supabase Auth session was first tested: every request
+-- before that point used the anon key with no session, so it always
+-- ran as the `anon` Postgres role, which has always had these grants.
+-- `authenticated` never had, which is checked BEFORE RLS policies are
+-- even evaluated - without this, every table above returns
+-- "permission denied" (Postgres 42501) for any signed-in request
+-- regardless of how permissive its RLS policy is.
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO authenticated;

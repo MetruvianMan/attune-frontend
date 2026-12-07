@@ -89,13 +89,42 @@ that data never appears to vanish or become inaccessible mid-migration.
           Maley's real account passwords (set by whoever created them
           in task 2.2 via the Supabase dashboard), which aren't and
           shouldn't be available here.
+  - [x] 3.4a Found and fixed: nothing in the mobile app's routing ever
+        enforced login at all. `(auth)/_layout.tsx` only redirected
+        *to* tabs when authenticated - nothing redirected *away* from
+        tabs when not. Since no top-level `app/index.tsx` exists,
+        `(tabs)/index.tsx` resolves straight to the app's root path
+        "/", so opening the app landed directly in the Today tab
+        regardless of session state, for both the old custom-backend
+        login AND the new Supabase Auth switch - not a regression
+        introduced by this migration, a pre-existing gap it exposed.
+        Fixed by adding the missing complementary redirect to
+        `app/(tabs)/_layout.tsx` (redirect to `/(auth)/login` when
+        `!isAuthenticated`), mirroring the pattern already used in
+        `(auth)/_layout.tsx`.
   - [ ] 3.4 Test login on both parents' devices/accounts. Confirm data
         still loads normally - this step runs BEFORE any RLS policy
         changes, so it isolates "auth works" from "RLS works" as
         separate checks
-        - NOT done yet - needs an actual device with the real account
-          credentials from task 2.2. Requires a fresh build (or Metro,
-          since this is pure JS) to reach a device first.
+        - Partially done: login itself succeeded on Rob's device via
+          the dev client (task 3.4a's routing fix correctly surfaced
+          the login screen, and signing in with real credentials
+          worked). But a second, separate issue surfaced immediately
+          after: every data read/write started failing with Postgres
+          "permission denied for table X" (code 42501, e.g. on
+          `events`, `diary_entries`). This is a table-level GRANT
+          issue, not an RLS policy issue - it's checked BEFORE RLS is
+          even evaluated. Root cause: the `authenticated` Postgres role
+          has never been granted any privileges on any table in this
+          project - only `anon` has (every request before today ran as
+          `anon`, with no session). Fix (added to supabase-schema.sql,
+          needs to be run manually in the Supabase SQL Editor - same
+          anon-key-can't-run-DDL constraint as the day_moods
+          migration): `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL
+          TABLES IN SCHEMA public TO authenticated;` (+ matching
+          sequence grant + ALTER DEFAULT PRIVILEGES so future tables
+          don't repeat this). NOT yet confirmed run - once it is, retry
+          login and confirm data loads normally, completing this task.
 
 - [ ] 4. Replace permissive RLS policies with household-scoped policies
   - [ ] 4.1 Pick one low-risk table first (e.g. `quick_tap_buttons`) to

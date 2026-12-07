@@ -1,6 +1,7 @@
-import { Tabs } from 'expo-router';
-import { Text } from 'react-native';
+import { Redirect, Tabs } from 'expo-router';
+import { Text, View, ActivityIndicator, StyleSheet } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { useAuthContext } from '../../contexts/AuthContext';
 
 // Renders each tab's label with a capped font-scaling multiplier. With 7
 // tabs sharing one screen width (Glossary moved into the Insights tab as
@@ -26,6 +27,31 @@ const renderTabLabel = (label: string) => ({ color, focused }: { color: string; 
 );
 
 export default function TabsLayout() {
+  const { isAuthenticated, isLoading } = useAuthContext();
+
+  // Mirrors (auth)/_layout.tsx's complementary redirect (authenticated
+  // -> tabs) - without this half, nothing ever routed an unauthenticated
+  // session to /login at all. (tabs)/index.tsx maps to the app's root
+  // path "/" (no top-level app/index.tsx exists), so with no guard
+  // here, opening the app landed straight in the Today tab regardless
+  // of session state - the login screen was only ever reached if
+  // something explicitly navigated there. This is what testing the
+  // Supabase Auth switch (RLS hardening task 3.4) surfaced: connecting
+  // via the dev client with no session went straight into the tabs
+  // with no login prompt at all. Not a regression from that switch -
+  // this gap existed under the old custom-backend login too.
+  if (isLoading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" />
+      </View>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Redirect href="/(auth)/login" />;
+  }
+
   return (
     <Tabs
       screenOptions={{
@@ -120,3 +146,12 @@ export default function TabsLayout() {
     </Tabs>
   );
 }
+
+const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+  },
+});
