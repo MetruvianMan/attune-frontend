@@ -456,32 +456,102 @@ ALTER TABLE day_moods ENABLE ROW LEVEL SECURITY;
 ALTER TABLE households ENABLE ROW LEVEL SECURITY;
 ALTER TABLE household_members ENABLE ROW LEVEL SECURITY;
 
--- Create permissive policies for now (we'll refine these later with proper auth)
--- For initial setup, allow all operations (you'll want to restrict this in production)
+-- --- HISTORICAL - SUPERSEDED, kept for context only ---
+-- The permissive policies originally created here ("Enable all
+-- operations for now", USING (true)) are what .kiro/specs/
+-- supabase-rls-hardening/ replaced. Do NOT re-run these -
+-- see "CURRENT POLICIES" below for what's actually live.
+--
+-- One important caveat discovered while doing that replacement: this
+-- file is NOT a reliable record of the live database's actual state.
+-- Confirmed via a full pg_class/pg_policies audit that (a) most tables
+-- had RLS genuinely DISABLED at the table level despite every
+-- `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` above, and (b) the live
+-- policy name on many tables was actually "Enable all for now" (no
+-- "operations"), not what's written here. Keep this in mind before
+-- trusting this file for any future schema work - verify against the
+-- live database first.
 
-CREATE POLICY "Enable all operations for now" ON child_profiles FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON events FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON diary_entries FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON photos FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON documents FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON relationship_persons FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON context_entries FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON insights FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON strategies FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON conversation_sessions FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON glossary_terms FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON quick_tap_buttons FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON sync_metadata FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON voice_log_corrections FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON behaviors FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON rewards FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON point_events FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON saved_places FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON location_periods FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON household_location_settings FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON day_moods FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON households FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Enable all operations for now" ON household_members FOR ALL USING (true) WITH CHECK (true);
+-- --- CURRENT POLICIES (as of the RLS hardening migration) ---
+--
+-- Helper functions - SECURITY DEFINER so they bypass RLS internally
+-- when checking household_members/child_profiles. This is required:
+-- an early version of these policies joined household_members
+-- directly inline, which caused "infinite recursion detected in
+-- policy for relation household_members" on EVERY table whose policy
+-- joins through it, for EVERY request regardless of auth state (not
+-- an access-control outcome - a structural bug). These functions are
+-- the fix and the only safe way to reference household_members from
+-- another table's policy.
+CREATE OR REPLACE FUNCTION is_household_member(target_household_id uuid)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM household_members hm
+    WHERE hm.household_id = target_household_id
+      AND hm.user_id = auth.uid()
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION can_access_child_profile(target_child_profile_id text)
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+STABLE
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM child_profiles cp
+    JOIN household_members hm ON hm.household_id = cp.household_id
+    WHERE cp.id = target_child_profile_id
+      AND hm.user_id = auth.uid()
+  );
+$$;
+
+-- household_members, households, child_profiles - use is_household_member()
+CREATE POLICY "household members can see their own household's members" ON household_members
+  FOR ALL USING (is_household_member(household_members.household_id)) WITH CHECK (is_household_member(household_members.household_id));
+CREATE POLICY "household members can access their own household" ON households
+  FOR ALL USING (is_household_member(households.id)) WITH CHECK (is_household_member(households.id));
+CREATE POLICY "household members can access child_profiles" ON child_profiles
+  FOR ALL USING (is_household_member(child_profiles.household_id)) WITH CHECK (is_household_member(child_profiles.household_id));
+
+-- All child-profile-scoped tables - use can_access_child_profile()
+CREATE POLICY "household members can access events" ON events FOR ALL USING (can_access_child_profile(events.child_profile_id)) WITH CHECK (can_access_child_profile(events.child_profile_id));
+CREATE POLICY "household members can access diary_entries" ON diary_entries FOR ALL USING (can_access_child_profile(diary_entries.child_profile_id)) WITH CHECK (can_access_child_profile(diary_entries.child_profile_id));
+CREATE POLICY "household members can access photos" ON photos FOR ALL USING (can_access_child_profile(photos.child_profile_id)) WITH CHECK (can_access_child_profile(photos.child_profile_id));
+CREATE POLICY "household members can access documents" ON documents FOR ALL USING (can_access_child_profile(documents.child_profile_id)) WITH CHECK (can_access_child_profile(documents.child_profile_id));
+CREATE POLICY "household members can access relationship_persons" ON relationship_persons FOR ALL USING (can_access_child_profile(relationship_persons.child_profile_id)) WITH CHECK (can_access_child_profile(relationship_persons.child_profile_id));
+CREATE POLICY "household members can access context_entries" ON context_entries FOR ALL USING (can_access_child_profile(context_entries.child_profile_id)) WITH CHECK (can_access_child_profile(context_entries.child_profile_id));
+CREATE POLICY "household members can access insights" ON insights FOR ALL USING (can_access_child_profile(insights.child_profile_id)) WITH CHECK (can_access_child_profile(insights.child_profile_id));
+CREATE POLICY "household members can access strategies" ON strategies FOR ALL USING (can_access_child_profile(strategies.child_profile_id)) WITH CHECK (can_access_child_profile(strategies.child_profile_id));
+CREATE POLICY "household members can access conversation_sessions" ON conversation_sessions FOR ALL USING (can_access_child_profile(conversation_sessions.child_profile_id)) WITH CHECK (can_access_child_profile(conversation_sessions.child_profile_id));
+CREATE POLICY "household members can access quick_tap_buttons" ON quick_tap_buttons FOR ALL USING (can_access_child_profile(quick_tap_buttons.child_profile_id)) WITH CHECK (can_access_child_profile(quick_tap_buttons.child_profile_id));
+CREATE POLICY "household members can access voice_log_corrections" ON voice_log_corrections FOR ALL USING (can_access_child_profile(voice_log_corrections.child_profile_id)) WITH CHECK (can_access_child_profile(voice_log_corrections.child_profile_id));
+CREATE POLICY "household members can access behaviors" ON behaviors FOR ALL USING (can_access_child_profile(behaviors.child_profile_id)) WITH CHECK (can_access_child_profile(behaviors.child_profile_id));
+CREATE POLICY "household members can access rewards" ON rewards FOR ALL USING (can_access_child_profile(rewards.child_profile_id)) WITH CHECK (can_access_child_profile(rewards.child_profile_id));
+CREATE POLICY "household members can access point_events" ON point_events FOR ALL USING (can_access_child_profile(point_events.child_profile_id)) WITH CHECK (can_access_child_profile(point_events.child_profile_id));
+CREATE POLICY "household members can access saved_places" ON saved_places FOR ALL USING (can_access_child_profile(saved_places.child_profile_id)) WITH CHECK (can_access_child_profile(saved_places.child_profile_id));
+CREATE POLICY "household members can access location_periods" ON location_periods FOR ALL USING (can_access_child_profile(location_periods.child_profile_id)) WITH CHECK (can_access_child_profile(location_periods.child_profile_id));
+CREATE POLICY "household members can access household_location_settings" ON household_location_settings FOR ALL USING (can_access_child_profile(household_location_settings.child_profile_id)) WITH CHECK (can_access_child_profile(household_location_settings.child_profile_id));
+
+-- day_moods: table does NOT actually exist yet in the live database
+-- (confirmed via `SELECT to_regclass('public.day_moods')` returning
+-- NULL) despite being defined earlier in this file - that migration
+-- was never applied. No policy to create until it is. Not part of
+-- this security fix; tracked separately.
+
+-- glossary_terms, sync_metadata: NOT household-scoped (neither has a
+-- child_profile_id or household_id column - glossary_terms is shared
+-- reference content keyed by `term`, sync_metadata is a single global
+-- key/value row). Open to any authenticated user, but still closed to
+-- the anon key.
+CREATE POLICY "authenticated users can access glossary_terms" ON glossary_terms FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "authenticated users can access sync_metadata" ON sync_metadata FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 -- Table-level grants for the `authenticated` role (see
 -- .kiro/specs/supabase-rls-hardening/ task 3) - discovered missing only

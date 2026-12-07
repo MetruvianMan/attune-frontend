@@ -235,14 +235,65 @@ that data never appears to vanish or become inaccessible mid-migration.
           Robbie's profile normally. Highest-stakes table touched so
           far (root every other policy joins through, read by every
           screen) - treated with extra care accordingly.
-  - [ ] 4.5a `households`/`household_members` need their own different
-        shape too (self-referential - "can you see your own
-        household's membership row" - not the child_profiles join
-        pattern). Currently `relrowsecurity: true` but still carrying
-        the live "Enable all operations for now" policy.
-  - [ ] 4.6 Decide policy for `glossary_terms` (shared reference data -
-        likely fine to leave world-readable) and `sync_metadata`
-        (check what actually uses this before deciding)
+  - [x] 4.5a `households`/`household_members` - different shape
+        (self-referential: "can you see your own household's
+        membership row," including a spouse's, not the child_profiles
+        join pattern). Done, verified via live audit: both
+        `rls_enabled: true` with only the correct policy. No on-device
+        check needed - nothing in the app reads/writes these directly
+        yet (per design.md).
+  - [x] 4.6 Decide policy for `glossary_terms` and `sync_metadata` -
+        checked what actually uses each first: `glossary_terms` is
+        genuinely shared reference content (keyed by `term`, no
+        `child_profile_id`/`household_id` column at all - can't be
+        household-scoped even in principle). `sync_metadata` is a
+        single global `last_sync_timestamp` key/value row, not scoped
+        to anyone. Both set to readable/writable by any authenticated
+        user (`TO authenticated USING (true)`) rather than
+        household-scoped, since household-scoping isn't possible for
+        either - but still closed to the anon key. Verified via live
+        audit: both `rls_enabled: true`, policy roles correctly show
+        `{authenticated}` (not world-open).
+
+**Task 4 complete** - all 23 tables accounted for (22 real tables with
+RLS now genuinely enforced and verified via live `pg_class`/
+`pg_policies` audit after every change, not just anon-key row counts;
+`day_moods` confirmed not to exist, skipped per 4.0).
+
+**POST-4.6 INCIDENT, found and fixed same session**: the
+`household_members` self-referential policy (its `USING` clause
+queried `household_members` from inside itself) caused Postgres to
+raise "infinite recursion detected in policy for relation
+household_members" on EVERY query against EVERY table whose policy
+joins through it - i.e. all 20 household-scoped tables, for everyone,
+regardless of auth state (this is a structural recursion, not an
+access-control outcome - it would have failed identically for a real
+authenticated session). Caught immediately via this session's own
+automated full-table sweep, before either parent hit it in normal use
+(confirmed via fresh reload on both devices afterward - no errors).
+
+Fix: added two `SECURITY DEFINER` helper functions
+(`is_household_member(household_id)`, `can_access_child_profile
+(child_profile_id)`) that check membership while bypassing RLS
+internally (safe since none of these tables have
+`relforcerowsecurity` set) - this is Postgres/Supabase's documented
+pattern for exactly this problem. Rewrote ALL 20 household-scoped
+policies (household_members, households, child_profiles, and all 17
+child-profile-scoped tables) to call these functions instead of
+inlining a join/subquery against `household_members` or
+`child_profiles` directly. Re-verified via a full automated sweep
+across all 22 real tables immediately after: zero recursion errors,
+anon-key access still correctly returns 0 rows everywhere. Both
+parents confirmed the app works normally after a fresh
+force-quit/reopen.
+
+**Stopping point for this session**: tasks 1-4 fully done. Resuming
+with tasks 5-6 next session - explicitly confirmed safe to keep using
+the prod app normally in the meantime (nothing left touches the live
+policies again; task 5 is a dev-only script change on Rob's machine,
+task 6 is verification only). Normal daily logging between now and
+then exercises the `WITH CHECK` side of every policy for real, which
+doubles as organic testing for 6.3.
 
 - [ ] 5. Update local/dev scripts that bypass user auth entirely
   - [ ] 5.1 Identify every script under `scripts/` that talks to
