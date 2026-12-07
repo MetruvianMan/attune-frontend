@@ -214,20 +214,16 @@ that data never appears to vanish or become inaccessible mid-migration.
         `pg_policies` audit: all 5 show `rls_enabled: true` with only
         the correct policy, no leftover permissive policy under either
         known name.
-  - [ ] 4.4c Remaining pattern-based tables: `strategies`, `rewards`,
-        `point_events` (same join pattern, still need the drop-both-
-        names + enable-RLS + create-policy treatment and the live
-        audit verification)
-  - [ ] 4.4d Tables added after this task list was originally written
-        (missing from the list above, found via the 4.0 audit -
-        `supabase-schema.sql` already has `child_profile_id` on all of
-        these, same simple pattern applies): `saved_places`,
-        `location_periods`, `household_location_settings`. These 3
-        already show `relrowsecurity: true` (unlike everything else),
-        but still carry a live, ACTIVE policy named exactly "Enable
-        all operations for now" - these are open via a real enforced
-        permissive policy, not a disabled-RLS loophole, but still need
-        the same policy swap.
+  - [x] 4.4c Remaining pattern-based tables: `strategies`, `rewards`,
+        `point_events` - done, verified via live audit: all show
+        `rls_enabled: true` with only the correct policy.
+  - [x] 4.4d Tables added after this task list was originally written
+        (missing from the list above, found via the 4.0 audit):
+        `saved_places`, `location_periods`, `household_location_settings`
+        - done, verified via live audit: all show `rls_enabled: true`
+        with only the correct policy (the "Enable all operations for
+        now" policy that was live/active on these 3 - unlike
+        everything else, which had RLS disabled - is confirmed gone).
   - [ ] 4.4e `day_moods` - table doesn't exist (see 4.0). Skip until/
         unless that migration is actually run; not part of this task.
   - [ ] 4.5 Replace `child_profiles`' own policy with a direct
