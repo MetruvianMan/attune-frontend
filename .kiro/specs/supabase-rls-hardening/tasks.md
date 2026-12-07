@@ -226,9 +226,15 @@ that data never appears to vanish or become inaccessible mid-migration.
         everything else, which had RLS disabled - is confirmed gone).
   - [ ] 4.4e `day_moods` - table doesn't exist (see 4.0). Skip until/
         unless that migration is actually run; not part of this task.
-  - [ ] 4.5 Replace `child_profiles`' own policy with a direct
+  - [x] 4.5 Replace `child_profiles`' own policy with a direct
         `household_members` check (no join needed, it has
         `household_id` directly)
+        - Done, verified via live audit (`rls_enabled: true`, only the
+          correct policy) AND a real on-device check: force-quit/
+          reopen on both Rob's and Maley's prod app, Today tab loads
+          Robbie's profile normally. Highest-stakes table touched so
+          far (root every other policy joins through, read by every
+          screen) - treated with extra care accordingly.
   - [ ] 4.5a `households`/`household_members` need their own different
         shape too (self-referential - "can you see your own
         household's membership row" - not the child_profiles join
