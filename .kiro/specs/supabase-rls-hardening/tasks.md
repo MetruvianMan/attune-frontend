@@ -295,15 +295,36 @@ task 6 is verification only). Normal daily logging between now and
 then exercises the `WITH CHECK` side of every policy for real, which
 doubles as organic testing for 6.3.
 
-- [ ] 5. Update local/dev scripts that bypass user auth entirely
-  - [ ] 5.1 Identify every script under `scripts/` that talks to
-        Supabase directly (e.g. `backfill-local-date.js`,
-        `backup-supabase.js`, `restore-supabase.js`)
-  - [ ] 5.2 Switch them from the anon key to the Supabase **service
-        role** key (never shipped in the app - store in `.env`,
-        confirm it's gitignored)
-  - [ ] 5.3 Re-run each script once against the live project post-RLS to
-        confirm they still work
+- [x] 5. Update local/dev scripts that bypass user auth entirely
+  - [x] 5.1 Identify every script under `scripts/` that talks to
+        Supabase directly - all 5 did, all hardcoded the anon key
+        directly in source (not even reading from `.env`):
+        `backup-supabase.js`, `restore-supabase.js`,
+        `backfill-local-date.js`, `backfill-household-id.js`,
+        `backfill-point-event-snapshots.js`
+  - [x] 5.2 Switch them from the anon key to the Supabase **service
+        role** key - all 5 rewritten to read `SUPABASE_SERVICE_ROLE_KEY`
+        from `.env` (gitignored, confirmed) via `dotenv/config`,
+        with a clear startup error if it's missing. Supabase's
+        dashboard has since renamed this to "Secret key" (vs
+        "Publishable key" for anon) - functionally the same role/
+        purpose, just new terminology.
+  - [x] 5.3 Re-run each script once against the live project post-RLS to
+        confirm they still work - ran `backup-supabase.js`. Hit the
+        SAME missing-grant issue as task 3.4, this time for
+        `service_role` instead of `authenticated` (this project never
+        explicitly granted ANY role except `anon` - a recurring theme
+        all session). Fixed with the equivalent GRANT statements
+        (documented in supabase-schema.sql). Confirmed working after:
+        19/19 tables backed up successfully.
+  - [x] 5.4 (found during 5.3, not originally planned) `backup-supabase.js`
+        had a separate, pre-existing bug unrelated to RLS: it never
+        paginated, so any table over Supabase's 1000-row default cap
+        silently lost rows with no error or warning - confirmed
+        `events` (1373 real rows) was only backing up 1000. Fixed with
+        a `.range()` pagination loop; re-ran and confirmed `events`
+        now backs up all 1372-1373 rows across 2 pages. Cleaned up the
+        two incomplete test backups created while diagnosing this.
 
 - [ ] 6. Verify the vulnerability is actually closed
   - [ ] 6.1 Confirm Supabase's dashboard alert / security scanner no

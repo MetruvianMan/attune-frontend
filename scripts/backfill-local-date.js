@@ -31,16 +31,25 @@
  *   node scripts/backfill-local-date.js --write     # actually update rows
  */
 
+import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 
-// Supabase configuration (same project ref as backup-supabase.js /
-// restore-supabase.js - the anon key is fine for this since local_date is
-// not sensitive and RLS is not yet configured on these tables per
-// supabase-schema.sql's comments).
+// Supabase configuration - service role key, NOT the anon key. The
+// comment this used to carry ("RLS is not yet configured on these
+// tables") is stale - RLS is now genuinely enforced on every table
+// (see .kiro/specs/supabase-rls-hardening/ task 4), so the anon key
+// can no longer see or modify anything here. Never hardcoded, never
+// committed - loaded from the project root .env (gitignored). Get it
+// from the Supabase dashboard: Settings > API > service_role secret key.
 const SUPABASE_URL = 'https://qkvcwngwatfkhmjhzwvu.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrdmN3bmd3YXRma2htamh6d3Z1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ3NjY5NTEsImV4cCI6MjEwMDM0Mjk1MX0.PkdkaX-lMkwlRLFLmb6dr5xhwAKkqGRkxS-KI98yPUs';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+if (!SUPABASE_SERVICE_ROLE_KEY) {
+  console.error('❌ Missing SUPABASE_SERVICE_ROLE_KEY in .env - get it from the Supabase dashboard (Settings > API > service_role secret key) and add it to the project root .env file.');
+  process.exit(1);
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 const WRITE_MODE = process.argv.includes('--write');
 

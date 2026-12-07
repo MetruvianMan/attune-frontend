@@ -10,6 +10,7 @@
  *   node scripts/backup-supabase.js
  */
 
+import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
@@ -18,12 +19,24 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Supabase configuration
+// Supabase configuration - service role key, NOT the anon key (see
+// .kiro/specs/supabase-rls-hardening/ task 5). Every table's RLS
+// policy now requires real household membership (auth.uid()), which
+// this script has no session for - the service role key bypasses RLS
+// by design, which is what lets a backup actually see every row.
+// Never hardcoded, never committed - loaded from the project root
+// .env (gitignored). Get it from the Supabase dashboard: Settings >
+// API > service_role secret key.
 const SUPABASE_URL = 'https://qkvcwngwatfkhmjhzwvu.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrdmN3bmd3YXRma2htamh6d3Z1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ3NjY5NTEsImV4cCI6MjEwMDM0Mjk1MX0.PkdkaX-lMkwlRLFLmb6dr5xhwAKkqGRkxS-KI98yPUs';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!SUPABASE_SERVICE_ROLE_KEY) {
+  console.error('❌ Missing SUPABASE_SERVICE_ROLE_KEY in .env - get it from the Supabase dashboard (Settings > API > service_role secret key) and add it to the project root .env file.');
+  process.exit(1);
+}
 
 // Initialize Supabase client
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 // Tables to backup (in order, respecting foreign key dependencies).
 // households/household_members/saved_places/location_periods/
@@ -66,24 +79,55 @@ async function createBackupDirectory() {
   }
 }
 
+// Supabase caps a single request's result at this many rows regardless
+// of how many actually match the query - confirmed directly against
+// this project: `events` has 1373 real rows, and an un-paginated
+// .select() silently returned only 1000 of them, with no error and no
+// warning (count: 'exact' still reported the true 1373, but the data
+// array itself was truncated). Any table that grows past this needs
+// pagination or a backup silently loses rows.
+const PAGE_SIZE = 1000;
+
 async function backupTable(tableName) {
   try {
     console.log(`\n🔄 Backing up table: ${tableName}`);
-    
-    const { data, error, count } = await supabase
-      .from(tableName)
-      .select('*', { count: 'exact' });
 
-    if (error) {
-      console.error(`   ❌ Error backing up ${tableName}:`, error.message);
-      return { success: false, count: 0 };
+    // Loop with .range() until a page comes back shorter than
+    // PAGE_SIZE (or empty), so every table backs up completely
+    // regardless of size, instead of silently stopping at the first
+    // PAGE_SIZE rows.
+    let allRows = [];
+    let page = 0;
+    let totalCount = null;
+    while (true) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      const { data, error, count } = await supabase
+        .from(tableName)
+        .select('*', { count: 'exact' })
+        .range(from, to);
+
+      if (error) {
+        console.error(`   ❌ Error backing up ${tableName}:`, error.message);
+        return { success: false, count: 0 };
+      }
+
+      if (totalCount === null) totalCount = count;
+      allRows = allRows.concat(data || []);
+
+      if (!data || data.length < PAGE_SIZE) break;
+      page++;
+    }
+
+    if (totalCount !== null && allRows.length !== totalCount) {
+      console.warn(`   ⚠️  Expected ${totalCount} rows but fetched ${allRows.length} for ${tableName} - backup may be incomplete.`);
     }
 
     const filename = path.join(backupDir, `${tableName}.json`);
-    fs.writeFileSync(filename, JSON.stringify(data, null, 2));
-    
-    console.log(`   ✅ Backed up ${data?.length || 0} rows to ${tableName}.json`);
-    return { success: true, count: data?.length || 0 };
+    fs.writeFileSync(filename, JSON.stringify(allRows, null, 2));
+
+    console.log(`   ✅ Backed up ${allRows.length} rows to ${tableName}.json${page > 0 ? ` (${page + 1} pages)` : ''}`);
+    return { success: true, count: allRows.length };
   } catch (error) {
     console.error(`   ❌ Exception backing up ${tableName}:`, error.message);
     return { success: false, count: 0 };

@@ -14,6 +14,7 @@
  *   node scripts/restore-supabase.js backups/supabase-backup-2026-07-16T07-46-00
  */
 
+import 'dotenv/config';
 import { createClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
@@ -23,12 +24,24 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Supabase configuration
+// Supabase configuration - service role key, NOT the anon key (see
+// .kiro/specs/supabase-rls-hardening/ task 5). Every table's RLS
+// policy now requires real household membership (auth.uid()), which
+// this script has no session for - the service role key bypasses RLS
+// by design, which is what lets a restore actually write every row.
+// Never hardcoded, never committed - loaded from the project root
+// .env (gitignored). Get it from the Supabase dashboard: Settings >
+// API > service_role secret key.
 const SUPABASE_URL = 'https://qkvcwngwatfkhmjhzwvu.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrdmN3bmd3YXRma2htamh6d3Z1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ3NjY5NTEsImV4cCI6MjEwMDM0Mjk1MX0.PkdkaX-lMkwlRLFLmb6dr5xhwAKkqGRkxS-KI98yPUs';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!SUPABASE_SERVICE_ROLE_KEY) {
+  console.error('❌ Missing SUPABASE_SERVICE_ROLE_KEY in .env - get it from the Supabase dashboard (Settings > API > service_role secret key) and add it to the project root .env file.');
+  process.exit(1);
+}
 
 // Initialize Supabase client
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
 async function askConfirmation(question) {
   const rl = readline.createInterface({
