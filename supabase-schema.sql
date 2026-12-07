@@ -512,6 +512,20 @@ AS $$
   );
 $$;
 
+-- By default Postgres grants EXECUTE on a new function to PUBLIC
+-- (every role, including anon) - flagged by Supabase's Security
+-- Advisor ("Public Can Execute SECURITY DEFINER Function"). An
+-- unauthenticated caller gets nothing useful either way (auth.uid()
+-- is null, so the function always returns false regardless of
+-- input), but there's no reason to leave PUBLIC access open when
+-- closing it costs nothing. `authenticated` still needs EXECUTE -
+-- every table's policy above calls these functions on the caller's
+-- behalf, which requires the caller's role to have this grant.
+REVOKE EXECUTE ON FUNCTION is_household_member(uuid) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION can_access_child_profile(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION is_household_member(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION can_access_child_profile(text) TO authenticated;
+
 -- household_members, households, child_profiles - use is_household_member()
 CREATE POLICY "household members can see their own household's members" ON household_members
   FOR ALL USING (is_household_member(household_members.household_id)) WITH CHECK (is_household_member(household_members.household_id));

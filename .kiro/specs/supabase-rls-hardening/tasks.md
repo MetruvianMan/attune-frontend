@@ -329,11 +329,48 @@ doubles as organic testing for 6.3.
 - [ ] 6. Verify the vulnerability is actually closed
   - [ ] 6.1 Confirm Supabase's dashboard alert / security scanner no
         longer flags `rls_disabled_in_public` for any table
-  - [ ] 6.2 Manually test: a request using only the anon key with no
+        - Confirmed via Health Advisor (0 errors, 0 warnings) and
+          Security Advisor (0 errors) screenshots - `rls_disabled_in_public`
+          does not appear anywhere anymore, confirming the actual goal
+          of this entire spec. 7 warnings remained, all reviewed:
+          - 2 "RLS Policy Always True" on `glossary_terms`/
+            `sync_metadata` - expected false-positive-ish flag; the
+            scanner doesn't account for the `TO authenticated` role
+            restriction already closing off anon access (verified
+            separately). Not household-scoped data by design (no
+            household_id/child_profile_id column exists on either).
+          - 4 "Public/Signed-In Users Can Execute SECURITY DEFINER
+            Function" on the two helper functions - genuine, cheap fix
+            applied: `REVOKE EXECUTE ... FROM PUBLIC` +
+            `GRANT EXECUTE ... TO authenticated` on both functions
+            (documented in supabase-schema.sql). Re-verified via full
+            anon-key sweep (all tables still closed, zero errors) and
+            a fresh app reload on a real device.
+          - 1 "Leaked Password Protection Disabled" - unrelated to RLS
+            (a Supabase Auth setting, not a code/policy change) -
+            flagged as a separate, optional follow-up, not part of
+            this spec.
+  - [x] 6.2 Manually test: a request using only the anon key with no
         session returns zero rows from every table (this is the actual
         fix being verified, not just that legitimate access still works)
-  - [ ] 6.3 Re-test both parents' full app flows end-to-end (Today tab,
+        - Verified repeatedly throughout task 4 via automated scripts
+          after every single policy change, and again in a final sweep
+          across all 22 tables after the EXECUTE revocation fix.
+  - [x] 6.3 Re-test both parents' full app flows end-to-end (Today tab,
         diary, rewards, insights) on real devices
+        - Confirmed on both Rob's and Maley's prod app: normal app
+          load/data display (multiple times, across every change in
+          this session), plus explicit real WRITES to directly
+          exercise `WITH CHECK` - a quick-tap event log and a
+          successful voice log, both completed without error.
+
+**RLS HARDENING SPEC COMPLETE** (tasks 1-6; task 7 is explicitly
+optional/deferred, see below). The original vulnerability
+(`rls_disabled_in_public`, all data readable/writable by anyone with
+the anon key) is closed and independently verified multiple ways:
+automated anon-key sweeps across all 22 real tables, Supabase's own
+Security Advisor, and real end-to-end use (reads and writes) on both
+parents' production devices.
 
 - [ ] 7. Cleanup (optional, can be a separate later session)
   - [ ] 7.1 Remove now-unused `/api/auth/*` endpoints from `backend/src`
