@@ -4,10 +4,10 @@ const backendUrl = process.env.EXPO_PUBLIC_BACKEND_URL || 'https://attune-backen
 export const API_BASE_URL = `${backendUrl}/api`;
 
 export const API_ENDPOINTS = {
-  // Auth
-  LOGIN: '/auth/login',
-  REFRESH_TOKEN: '/auth/refresh',
-  
+  // Auth login/refresh removed (.kiro/specs/supabase-rls-hardening/
+  // task 7) - login goes through Supabase Auth directly now, not
+  // this backend.
+
   // Sync
   SYNC_EVENTS: '/sync/events',
   SYNC_DIARY_ENTRIES: '/sync/diary-entries',
@@ -24,4 +24,4 @@ export const API_ENDPOINTS = {
   CONVERSATION_MESSAGE: '/conversation/message',
 } as const;
 
-export const TOKEN_REFRESH_THRESHOLD_MS = 24 * 60 * 60 * 1000; // 24 hours
+
