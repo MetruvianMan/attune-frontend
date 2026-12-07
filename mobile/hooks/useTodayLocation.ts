@@ -3,7 +3,12 @@ import { databaseService } from '../services/database';
 import { getDailyLocationForDay, getSavedPlaceIcon, HOME_ICON } from '../services/location-service';
 
 export interface AbsentParent {
-  label: 'M' | 'D';
+  /** One label per parent sharing this entry - usually just ['M'] or
+   * ['D'], but ['M', 'D'] when both parents are separated from the
+   * child AND resolve to the exact same SavedPlace (e.g. both out of
+   * town together) - merged so the place name/icon isn't shown twice
+   * for what is, in reality, a single absence. */
+  labels: ('M' | 'D')[];
   /** The absent parent's OWN resolved place, e.g. "Lindy's House" -
    * null if even their own location is unresolved. */
   placeName: string | null;
@@ -96,16 +101,33 @@ export function useTodayLocation(childProfileId: string | null, dateKey: string)
           return;
         }
 
-        const absentParents: AbsentParent[] = (['mom', 'dad'] as const)
-          .filter((member) => day!.separatedFrom.includes(member))
-          .map((member) => {
-            const entry = day!.entries.find((e) => e.householdMember === member);
-            return {
-              label: member === 'mom' ? 'M' : 'D',
-              placeName: entry?.savedPlace?.name ?? null,
-              placeIcon: entry?.savedPlace ? getSavedPlaceIcon(entry.savedPlace) : null,
-            };
-          });
+        // Group absent parents by their actual resolved SavedPlace id
+        // (not display name) before turning them into chips - mirrors
+        // getDailyLocations' own child-vs-parent co-location check
+        // (location-service.ts), which already compares by id rather
+        // than name. Two parents with an unresolved (null) place are
+        // deliberately NOT merged with each other - a shared null just
+        // means "we don't know," not "we know they're together" - so
+        // each unresolved member gets its own group key.
+        const groupsByPlace = new Map<string, { placeName: string | null; placeIcon: string | null; labels: ('M' | 'D')[] }>();
+        for (const member of (['mom', 'dad'] as const)) {
+          if (!day!.separatedFrom.includes(member)) continue;
+          const entry = day!.entries.find((e) => e.householdMember === member);
+          const savedPlace = entry?.savedPlace ?? null;
+          const groupKey = savedPlace ? savedPlace.id : `unresolved-${member}`;
+          const label = member === 'mom' ? 'M' : 'D';
+          const existingGroup = groupsByPlace.get(groupKey);
+          if (existingGroup) {
+            existingGroup.labels.push(label);
+          } else {
+            groupsByPlace.set(groupKey, {
+              placeName: savedPlace?.name ?? null,
+              placeIcon: savedPlace ? getSavedPlaceIcon(savedPlace) : null,
+              labels: [label],
+            });
+          }
+        }
+        const absentParents: AbsentParent[] = Array.from(groupsByPlace.values());
 
         setResolved({
           placeName: childEntry.savedPlace.name,

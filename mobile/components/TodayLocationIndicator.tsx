@@ -56,9 +56,18 @@ export function TodayLocationIndicator({ resolved }: TodayLocationIndicatorProps
             fill communicates "this is the state" unambiguously in a
             single-dot context. */}
         {resolved.absentParents.map((parent) => (
-          <View key={parent.label} style={styles.absentChip}>
-            <View style={styles.absentDot}>
-              <Text style={styles.absentDotLabel}>{parent.label}</Text>
+          <View key={parent.labels.join('')} style={styles.absentChip}>
+            {/* One dot per absent parent sharing this entry - when both
+                Mom and Dad resolve to the same place (see the grouping
+                in useTodayLocation.ts), this renders two dots but only
+                ONE place name/icon below, instead of repeating
+                "Los Angeles 🎥" twice for what is a single absence. */}
+            <View style={styles.absentDotGroup}>
+              {parent.labels.map((label) => (
+                <View key={label} style={styles.absentDot}>
+                  <Text style={styles.absentDotLabel}>{label}</Text>
+                </View>
+              ))}
             </View>
             {parent.placeName && (
               <Text style={styles.absentChipText} numberOfLines={1}>
@@ -139,11 +148,17 @@ const styles = StyleSheet.create({
     gap: 4,
     maxWidth: 150,
   },
+  absentDotGroup: {
+    flexDirection: 'row',
+    gap: 2,
+  },
   // Solid rose fill (not the Calendar's hollow/outlined absent dot) -
-  // requested specifically for this single-dot context, where there's
-  // no adjacent "present" dot to contrast against via fill-vs-outline,
-  // so a solid fill communicates "this is the current state"
-  // unambiguously on its own.
+  // requested specifically for this context, where there's no adjacent
+  // "present" dot to contrast against via fill-vs-outline, so a solid
+  // fill communicates "this is the current state" unambiguously on its
+  // own. Rendered once per absent parent (one or two, grouped by
+  // useTodayLocation.ts), but the place name/icon next to the group is
+  // shown only once even when there are two dots.
   absentDot: {
     width: 16,
     height: 16,
