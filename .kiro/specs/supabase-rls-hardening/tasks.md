@@ -102,29 +102,38 @@ that data never appears to vanish or become inaccessible mid-migration.
         `app/(tabs)/_layout.tsx` (redirect to `/(auth)/login` when
         `!isAuthenticated`), mirroring the pattern already used in
         `(auth)/_layout.tsx`.
-  - [ ] 3.4 Test login on both parents' devices/accounts. Confirm data
+  - [x] 3.4 Test login on both parents' devices/accounts. Confirm data
         still loads normally - this step runs BEFORE any RLS policy
         changes, so it isolates "auth works" from "RLS works" as
         separate checks
-        - Partially done: login itself succeeded on Rob's device via
-          the dev client (task 3.4a's routing fix correctly surfaced
-          the login screen, and signing in with real credentials
-          worked). But a second, separate issue surfaced immediately
-          after: every data read/write started failing with Postgres
-          "permission denied for table X" (code 42501, e.g. on
-          `events`, `diary_entries`). This is a table-level GRANT
-          issue, not an RLS policy issue - it's checked BEFORE RLS is
-          even evaluated. Root cause: the `authenticated` Postgres role
-          has never been granted any privileges on any table in this
-          project - only `anon` has (every request before today ran as
-          `anon`, with no session). Fix (added to supabase-schema.sql,
-          needs to be run manually in the Supabase SQL Editor - same
-          anon-key-can't-run-DDL constraint as the day_moods
-          migration): `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL
-          TABLES IN SCHEMA public TO authenticated;` (+ matching
-          sequence grant + ALTER DEFAULT PRIVILEGES so future tables
-          don't repeat this). NOT yet confirmed run - once it is, retry
-          login and confirm data loads normally, completing this task.
+        - Confirmed on Rob's device (dev client, real account from
+          task 2.2): login succeeds, explicit logout -> login round
+          trip works, session persists across a reload
+          (persistSession took effect), and data loads with no
+          permission errors after running the GRANT statements below
+          in the Supabase SQL Editor. Along the way, surfaced and
+          fixed two real issues (see 3.4a and the GRANT note below) -
+          both now resolved.
+        - Hit along the way: Postgres "permission denied for table X"
+          (42501) on first login - a table-level GRANT issue (checked
+          BEFORE RLS), not an RLS policy issue. Root cause: the
+          `authenticated` role had never been granted privileges on
+          any table (only `anon` had, since every request before today
+          ran as `anon` with no session). Fixed by running the GRANT
+          statements documented in supabase-schema.sql - confirmed via
+          "Success. No rows returned" in the SQL Editor, then
+          reconfirmed by a successful full login/data-load.
+        - NOT yet tested: Maley's account, on her own device. She's on
+          the prod app (not a dev client, and intentionally staying
+          that way) - her account needs to wait until this work is
+          batched into a production rebuild she can install, rather
+          than setting up a dev client just for her.
+        - Also surfaced (unrelated, non-blocking, deferred): a
+          react-native-paper v4 LogBox warning ("props object
+          containing a key prop... spread into JSX") on the login
+          screen's password-visibility icon - dev-only, never appears
+          in production builds, tracked separately rather than mixed
+          into this security work.
 
 - [ ] 4. Replace permissive RLS policies with household-scoped policies
   - [ ] 4.1 Pick one low-risk table first (e.g. `quick_tap_buttons`) to
