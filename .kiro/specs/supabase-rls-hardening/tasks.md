@@ -372,10 +372,47 @@ automated anon-key sweeps across all 22 real tables, Supabase's own
 Security Advisor, and real end-to-end use (reads and writes) on both
 parents' production devices.
 
-- [ ] 7. Cleanup (optional, can be a separate later session)
-  - [ ] 7.1 Remove now-unused `/api/auth/*` endpoints from `backend/src`
-  - [ ] 7.2 Remove `mobile/services/auth-service.ts` and the custom JWT
-        storage in `SecureStore` once nothing references them
-  - [ ] 7.3 Decide whether `backend/`'s other endpoints (voice, sync)
-        still have a purpose, or if `sync-service.ts`'s stubbed-out
-        download methods should be removed too
+- [x] 7. Cleanup - done
+  - [x] 7.1 Remove now-unused `/api/auth/*` endpoints from `backend/src`
+        - Done: deleted `routes/auth.ts` entirely, removed its mount
+          from `server.ts`, removed the now-orphaned `generateToken()`
+          from `middleware/auth.ts` (`authenticateToken()` stays -
+          `sync.ts` still uses it). Confirmed via grep that nothing in
+          the mobile app referenced these endpoints anymore. Left
+          `json-db.ts`'s user-table methods and the `bcryptjs`
+          dependency in place as low-risk residual dead code rather
+          than touching the db module further.
+  - [x] 7.2 CORRECTED from original wording - do NOT remove
+        `mobile/services/auth-service.ts`. That file was rewritten in
+        task 3 to be the live Supabase Auth wrapper that `useAuth.ts`,
+        `api-client.ts`, and `voice-service.ts` all actually depend on
+        today - it's not dead, it's the current implementation. What
+        WAS actually dead and got removed: the `SECURE_STORAGE_KEYS`
+        constant entirely (`AUTH_TOKEN`/`TOKEN_EXPIRY`/`USER_EMAIL` -
+        the old version of auth-service.ts managed these itself via
+        SecureStore; the Supabase-Auth-backed version persists its
+        session via AsyncStorage instead, see supabase.ts), plus the
+        now-pointless `API_ENDPOINTS.LOGIN`/`REFRESH_TOKEN` and
+        `TOKEN_REFRESH_THRESHOLD_MS` in `constants/api.ts`. Left the
+        `expo-secure-store` package installed even though nothing
+        imports it anymore - not worth the native-rebuild risk for a
+        cleanup-only change with no functional benefit.
+  - [x] 7.3 CORRECTED from original wording - `sync.ts`'s endpoints are
+        NOT "effectively unused" as originally speculated here.
+        Confirmed during task 3 that `syncService.manualSync()`/
+        `uploadAllData()`/`downloadAllData()` are real, user-triggered
+        (pull-to-refresh on Documents/Timeline/Circle, explicit
+        buttons on Profile) - already fixed in task 3 (backend
+        `authenticateToken()` no longer hard-rejects callers with no
+        verifiable token, which is now every caller) rather than
+        removed. `voice.ts` was already unauthenticated by design
+        ("Phase 3... security provided by physical device
+        restriction") and needed no change. Not revisiting
+        `sync-service.ts`'s stubbed download methods - out of scope
+        for this security spec, a separate feature-completeness
+        question.
+
+**NOTE**: items 7.1/7.2's mobile-side constant removals (pure JS, no
+native change) need a production rebuild to reach devices, like any
+other JS change this session - no urgency, since they're dead/
+unreferenced code with zero behavioral effect either way.
