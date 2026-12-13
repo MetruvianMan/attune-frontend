@@ -22,6 +22,56 @@ import { v4 as uuidv4 } from 'uuid';
 // https://docs.expo.dev/versions/v54.0.0/sdk/keep-awake/).
 const RECORDING_KEEP_AWAKE_TAG = 'attune-voice-recording';
 
+// Common short words that don't carry meaningful content on their own -
+// stripped out before comparing a title against its description so
+// overlap on "with"/"a"/"the" etc. doesn't count toward redundancy.
+const TITLE_REDUNDANCY_STOPWORDS = new Set([
+  'a', 'an', 'the', 'with', 'to', 'at', 'of', 'for', 'and', 'in', 'on',
+  'his', 'her', 'their', 'he', 'she', 'they', 'it', 'was', 'were',
+]);
+
+function significantWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .split(/\s+/)
+    .filter((word) => word.length > 0 && !TITLE_REDUNDANCY_STOPWORDS.has(word));
+}
+
+/**
+ * True when a divergent AI title is essentially just a restatement of
+ * the description rather than a short, abstracted category label that
+ * happens to share a word or two - e.g. title "Playdate with Vinny" +
+ * description "Had a playdate with Vinny" (both render stacked on the
+ * Today tab, so this reads as the same information twice).
+ *
+ * Two conditions, both required, to avoid rejecting legitimate
+ * divergent titles that are genuinely shorter/more abstract than their
+ * description (e.g. title "Built a Fort" + description "built an
+ * elaborate fort out of couch cushions" - this SHOULD be kept, since
+ * the description adds real new detail the title doesn't cover):
+ * 1. Nearly every word in the title also appears in the description
+ *    (overlapRatio) - a title inventing its own wording wouldn't trip
+ *    this even if topically related.
+ * 2. The title isn't meaningfully shorter than the description in
+ *    content-word terms (titleToDescRatio) - this is what distinguishes
+ *    a true restatement ("Played Nicely with Vinny" / "Played nicely
+ *    with Vinny", nearly identical length) from a short category label
+ *    that merely shares a keyword with a longer, more detailed
+ *    description.
+ */
+function isTitleRedundantWithDescription(title: string, description: string): boolean {
+  const titleWords = significantWords(title);
+  const descWords = new Set(significantWords(description));
+  if (titleWords.length === 0 || descWords.size === 0) return false;
+
+  const overlapCount = titleWords.filter((word) => descWords.has(word)).length;
+  const overlapRatio = overlapCount / titleWords.length;
+  const titleToDescRatio = titleWords.length / descWords.size;
+
+  return overlapRatio >= 0.8 && titleToDescRatio >= 0.6;
+}
+
 type VoiceLoggerState = 'idle' | 'recording' | 'transcribing' | 'review';
 
 interface VoiceLoggerProps {
@@ -517,7 +567,26 @@ export function VoiceLogger({ childProfileId, onComplete, initialDate, onKeyboar
         const explicitCustomLabel = (currentEvent as any).customLabel;
         const aiTitleDivergesFromCanonical =
           currentEvent.title && currentEvent.title !== getEventLabel(currentEvent.eventType);
-        const customLabel = explicitCustomLabel || (aiTitleDivergesFromCanonical ? currentEvent.title : undefined);
+        // The extraction prompt already instructs the model not to let
+        // the title restate the description (e.g. title "Playdate with
+        // Vinny" + description "Had a playdate with Vinny" - reported
+        // as redundant on the Today tab, where both render stacked on
+        // top of each other), but that's prose guidance with no
+        // mechanical enforcement, so the model still does it often
+        // enough to be a real pattern. This is the backstop: if the
+        // divergent title is almost entirely just a subset of the
+        // description's own words (not a short, abstracted CATEGORY
+        // label that happens to share a couple of keywords, like the
+        // prompt's own "Built a Fort" / "built an elaborate fort out of
+        // couch cushions" example, which should still be kept), fall
+        // back to the canonical label instead of showing the same
+        // information twice.
+        const aiTitleIsRedundantWithDescription =
+          !!aiTitleDivergesFromCanonical &&
+          isTitleRedundantWithDescription(currentEvent.title!, currentEvent.description || '');
+        const customLabel =
+          explicitCustomLabel ||
+          (aiTitleDivergesFromCanonical && !aiTitleIsRedundantWithDescription ? currentEvent.title : undefined);
 
         // Create the event
         await eventService.createEvent({

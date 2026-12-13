@@ -23,8 +23,20 @@ interface DraggableEventListProps {
   onDragStateChange?: (isDragging: boolean) => void;
 }
 
-// Approximate height per event row - balanced for single and 2-line notes
-const EVENT_ROW_HEIGHT = 63; // Slightly tighter while still allowing 2-line notes
+// Approximate height per event row. DraggableFlatList needs an
+// explicit height here (scrollEnabled={false} - it relies entirely on
+// the parent screen's own ScrollView), so this can't just auto-size.
+// A single flat average across every row (the old approach) undersized
+// the total height on any day where most events have notes, since a
+// row WITH a notes line is meaningfully taller than one without -
+// confirmed-reported bug: the LAST event in the list rendered below
+// the bottom of this box and got visually clipped (its notes line
+// wasn't visible at all). Computed per-row below instead, generous
+// enough for a 2-line wrapped notes line (matching the notes
+// RNText's numberOfLines={2} further down) - a little extra blank
+// space at the bottom reads far better than real content being cut off.
+const ROW_HEIGHT_NO_NOTES = 46;
+const ROW_HEIGHT_WITH_NOTES = 82;
 
 export function DraggableEventList({
   events,
@@ -41,8 +53,14 @@ export function DraggableEventList({
   const [isDragging, setIsDragging] = React.useState(false);
   const swipeableRefs = React.useRef<Map<string, Swipeable>>(new Map());
   
-  // Calculate container height based on number of events
-  const containerHeight = events.length * EVENT_ROW_HEIGHT;
+  // Calculate container height from each event's own row height (see
+  // ROW_HEIGHT_NO_NOTES/ROW_HEIGHT_WITH_NOTES above), not a flat
+  // average - a day with a mix of noted/un-noted events needs its
+  // actual total, not an averaged guess.
+  const containerHeight = events.reduce(
+    (total, event) => total + (event.notes ? ROW_HEIGHT_WITH_NOTES : ROW_HEIGHT_NO_NOTES),
+    0
+  );
   
   const handleDragBegin = () => {
     setIsDragging(true);
@@ -204,9 +222,16 @@ export function DraggableEventList({
                 )}
               </View>
               
-              {/* Notes on second line if present */}
+              {/* Notes on second line if present. numberOfLines={2}
+                  (was 1) - a single-line cap was ellipsizing notes that
+                  weren't actually very long, just long enough to not
+                  fit one narrow line at this font size - confirmed-
+                  reported bug ("Used excellent manners at ice
+                  cream..." truncating despite being a short note).
+                  ROW_HEIGHT_WITH_NOTES above already budgets space for
+                  a 2-line wrap. */}
               {item.notes && (
-                <RNText style={styles.notes} numberOfLines={1} ellipsizeMode="tail">
+                <RNText style={styles.notes} numberOfLines={2} ellipsizeMode="tail">
                   {item.notes}
                 </RNText>
               )}
