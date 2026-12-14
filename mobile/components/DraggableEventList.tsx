@@ -52,13 +52,28 @@ export function DraggableEventList({
   const router = useRouter();
   const [isDragging, setIsDragging] = React.useState(false);
   const swipeableRefs = React.useRef<Map<string, Swipeable>>(new Map());
-  
-  // Calculate container height from each event's own row height (see
-  // ROW_HEIGHT_NO_NOTES/ROW_HEIGHT_WITH_NOTES above), not a flat
-  // average - a day with a mix of noted/un-noted events needs its
-  // actual total, not an averaged guess.
+
+  // Real measured height per event row (keyed by event id), captured
+  // via onLayout on each row below. ROW_HEIGHT_NO_NOTES/
+  // ROW_HEIGHT_WITH_NOTES are only an upper-bound ESTIMATE used before
+  // a row has measured itself (first paint) - most notes only wrap to
+  // 1 line, not the 2 lines the estimate budgets for, so relying on
+  // the estimate alone once real measurements are available left a
+  // visible gap of unused space below the last event on days where
+  // every row measured shorter than its estimate (confirmed-reported:
+  // 6 single-line-note events, each over-estimated, compounding into a
+  // large visible gap). Measuring instead of guessing fixes both the
+  // original clipping bug AND this excess-space regression at once -
+  // the container always matches whatever actually rendered.
+  const [measuredRowHeights, setMeasuredRowHeights] = React.useState<Record<string, number>>({});
+
+  const handleRowLayout = React.useCallback((eventId: string, height: number) => {
+    setMeasuredRowHeights((prev) => (prev[eventId] === height ? prev : { ...prev, [eventId]: height }));
+  }, []);
+
   const containerHeight = events.reduce(
-    (total, event) => total + (event.notes ? ROW_HEIGHT_WITH_NOTES : ROW_HEIGHT_NO_NOTES),
+    (total, event) =>
+      total + (measuredRowHeights[event.id] ?? (event.notes ? ROW_HEIGHT_WITH_NOTES : ROW_HEIGHT_NO_NOTES)),
     0
   );
   
@@ -142,6 +157,7 @@ export function DraggableEventList({
               styles.eventRow,
               isActive && styles.eventRowActive,
             ]}
+            onLayout={(e) => handleRowLayout(item.id, e.nativeEvent.layout.height)}
           >
             {/* Drag Handle - Only area that triggers drag */}
             <TouchableOpacity
