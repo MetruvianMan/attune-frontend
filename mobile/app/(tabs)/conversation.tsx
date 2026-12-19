@@ -812,13 +812,27 @@ IMPORTANT INSTRUCTIONS:
           'Authorization': `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: 'gpt-4o-mini',
+          // gpt-4o-mini retires 2027-01-14 - OpenAI's stated
+          // replacement for GPT-4o/GPT-4o mini/GPT-4.1/GPT-4.1 mini is
+          // gpt-6-luna. reasoning_effort: 'none' matches gpt-4o-mini's
+          // actual (non-reasoning) behavior - gpt-6-luna defaults to
+          // 'medium' reasoning otherwise, and OpenAI's own Chat
+          // Completions docs require removing temperature/top_p/
+          // top_logprobs whenever reasoning_effort isn't 'none' - this
+          // call sets temperature, so 'none' is required for the
+          // request to stay valid, not just for behavior parity.
+          model: 'gpt-6-luna',
+          reasoning_effort: 'none',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
           ],
           temperature: 0.7,
-          max_tokens: 800,  // Increased for document-heavy queries
+          // max_completion_tokens, NOT max_tokens - gpt-6-luna rejects
+          // max_tokens outright (confirmed via a live 400 error:
+          // "Unsupported parameter: 'max_tokens' is not supported with
+          // this model. Use 'max_completion_tokens' instead.").
+          max_completion_tokens: 800,  // Increased for document-heavy queries
         }),
       });
 
